@@ -5,7 +5,9 @@ from __future__ import annotations
 import base64
 import json
 import os
+import sqlite3
 import sys
+from pathlib import Path
 from datetime import datetime, timezone
 
 from blake3 import blake3
@@ -66,6 +68,45 @@ def verify(receipt, task_id, capability, public_key_b64):
     return True, "GATE_RECEIPT_VERIFIED"
 
 
+
+def consume_once(authorization_id, audience, digest):
+    configured = os.environ.get("DEVASSIST_GATE_RECEIPT_DB", "")
+    database = Path(configured).expanduser() if configured else Path.home() / ".devassist" / "gate-receipts.sqlite3"
+    if database == Path("/") or database.name in {"", ".", ".."}:
+        return False
+    database.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if database.exists() and database.is_symlink():
+        return False
+    connection = sqlite3.connect(database, timeout=5.0, isolation_level=None)
+    try:
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA synchronous=FULL")
+        connection.execute("CREATE TABLE IF NOT EXISTS receipt_uses (authorization_id TEXT NOT NULL, audience TEXT NOT NULL, digest TEXT NOT NULL, consumed_at TEXT NOT NULL, PRIMARY KEY(authorization_id, audience))")
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            connection.execute(
+                "INSERT INTO receipt_uses(authorization_id,audience,digest,consumed_at) VALUES(?,?,?,?)",
+                (authorization_id, audience, digest, datetime.now(timezone.utc).isoformat()),
+            )
+        except sqlite3.IntegrityError:
+            connection.execute("ROLLBACK")
+            return False
+        connection.execute("COMMIT")
+        try:
+            os.chmod(database, 0o600)
+        except OSError:
+            pass
+        return True
+    except sqlite3.Error:
+        try:
+            connection.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        return False
+    finally:
+        connection.close()
+
+
 def main():
     try:
         request = json.load(sys.stdin)
@@ -78,6 +119,12 @@ def main():
             request.get("capability"),
             public_key,
         )
+        if ok and not consume_once(
+            request["receipt"]["authorization_id"],
+            "devassist420",
+            request["receipt"]["digest"],
+        ):
+            ok, reason = False, "RECEIPT_REPLAYED_OR_REPLAY_STORE_UNAVAILABLE"
         result = {"verified": ok, "reason": reason}
         if ok:
             result["receipt"] = request["receipt"]
