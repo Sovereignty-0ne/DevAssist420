@@ -22,6 +22,7 @@ const infer = createInferenceProvider()
 const verifyGateAuthorization = createGateReceiptVerifier()
 const ownerIdentity = process.env.DEVASSIST_OWNER_ID || ""
 app.locals.verifyGateAuthorization = verifyGateAuthorization
+app.locals.ownerIdentity = ownerIdentity
 const rateLimitWindowMs = 15 * 60 * 1000
 const rateLimitMax = Number(process.env.DEVASSIST_RATE_LIMIT_MAX || 100)
 
@@ -89,7 +90,7 @@ function requireGateAuthorization(capability) {
 
     let verified = null
     try {
-      verified = await verifyGateAuthorization(receipt, taskId, capability)
+      verified = await verifyGateAuthorization(receipt, taskId, capability, ownerIdentity)
     } catch (error) {
       logger.warn("GateOne authorization verifier failed", { code: error.code || "GATE_VERIFIER_ERROR" })
     }
