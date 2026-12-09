@@ -72,12 +72,22 @@ def verify(receipt, task_id, capability, public_key_b64):
 def consume_once(authorization_id, audience, digest):
     configured = os.environ.get("DEVASSIST_GATE_RECEIPT_DB", "")
     database = Path(configured).expanduser() if configured else Path.home() / ".devassist" / "gate-receipts.sqlite3"
-    if database == Path("/") or database.name in {"", ".", ".."}:
+    if not database.is_absolute() or database == Path("/") or database.name in {"", ".", ".."}:
         return False
     database.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        os.chmod(database.parent, 0o700)
+    except OSError:
+        return False
     if database.exists() and database.is_symlink():
         return False
-    connection = sqlite3.connect(database, timeout=5.0, isolation_level=None)
+    previous_umask = os.umask(0o077)
+    try:
+        connection = sqlite3.connect(database, timeout=5.0, isolation_level=None)
+    except sqlite3.Error:
+        return False
+    finally:
+        os.umask(previous_umask)
     try:
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("PRAGMA synchronous=FULL")
