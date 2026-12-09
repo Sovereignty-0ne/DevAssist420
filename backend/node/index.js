@@ -20,6 +20,7 @@ const PORT = Number(process.env.PORT || process.env.BRIDGE_PORT) || 9897
 const stateStore = new LocalStateStore()
 const infer = createInferenceProvider()
 const verifyGateAuthorization = createGateReceiptVerifier()
+app.locals.verifyGateAuthorization = verifyGateAuthorization
 const rateLimitWindowMs = 15 * 60 * 1000
 const rateLimitMax = Number(process.env.DEVASSIST_RATE_LIMIT_MAX || 100)
 
