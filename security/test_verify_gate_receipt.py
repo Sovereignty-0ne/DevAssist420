@@ -41,8 +41,8 @@ def _receipt(sign, now):
     }
 
 
-def _run(receipt, public_key_b64):
-    env = dict(os.environ, GATEONE_MLDSA87_PUBLIC_KEY_B64=public_key_b64)
+def _run(receipt, public_key_b64, database_path):
+    env = dict(os.environ, GATEONE_MLDSA87_PUBLIC_KEY_B64=public_key_b64, DEVASSIST_GATE_RECEIPT_DB=str(database_path))
     return subprocess.run(
         [sys.executable, str(SCRIPT)],
         input=json.dumps({
@@ -57,20 +57,24 @@ def _run(receipt, public_key_b64):
     )
 
 
-def test_gateone_receipt_verifier_accepts_real_mldsa_and_rejects_tampering():
+def test_gateone_receipt_verifier_accepts_once_and_rejects_replay_or_tampering(tmp_path):
     oqs = pytest.importorskip("oqs", reason="ML-DSA-87 backend unavailable")
     now = datetime.now(timezone.utc)
     with oqs.Signature("ML-DSA-87") as signer:
         public_key = signer.generate_keypair()
         public_key_b64 = base64.b64encode(public_key).decode("ascii")
         receipt = _receipt(signer.sign, now)
-        valid = _run(receipt, public_key_b64)
+        database_path = tmp_path / "receipt-replay.sqlite3"
+        valid = _run(receipt, public_key_b64, database_path)
         assert valid.returncode == 0
         assert json.loads(valid.stdout)["verified"] is True
+        replay = _run(receipt, public_key_b64, database_path)
+        assert replay.returncode != 0
+        assert json.loads(replay.stdout)["reason"] == "RECEIPT_REPLAYED_OR_REPLAY_STORE_UNAVAILABLE"
 
         tampered = dict(receipt)
         tampered["scopes"] = ["execute_local_command"]
-        denied = _run(tampered, public_key_b64)
+        denied = _run(tampered, public_key_b64, tmp_path / "tampered.sqlite3")
         assert denied.returncode != 0
         assert json.loads(denied.stdout)["verified"] is False
 
