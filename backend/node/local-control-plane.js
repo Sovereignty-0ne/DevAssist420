@@ -54,37 +54,128 @@ function authorizationDecision({ requestId, actorType, capability, riskLevel, co
   return authorization
 }
 
-function createShortcutRoute({ executeInference, stateStore, logger, circuit = new LocalCircuit(), governor = new SafetyGovernor() }) {
+function createShortcutRoute({
+  executeInference,
+  stateStore,
+  logger,
+  verifyGateAuthorization,
+  ownerIdentity = process.env.DEVASSIST_OWNER_ID || "",
+  circuit = new LocalCircuit(),
+  governor = new SafetyGovernor(),
+}) {
   return async (req, res) => {
     const validationError = validateRequest(req.body)
     if (validationError) return res.status(400).json({ error: "Validation failed", message: validationError, network_accessed: false })
 
     const requestId = crypto.randomUUID()
     const text = req.body.text.trim()
-    const identity = req.sovereigntyIdentity
-    const actorType = identity?.actorType || "unknown"
     const capability = req.body.capability || "speak_response"
-    const riskLevel = governor.capabilities[capability]?.risk || "critical"
-    const confirmation = identity?.confirmation === true
-    const override = identity?.override === true
-    const scopeMatch = Array.isArray(identity?.capabilities) && identity.capabilities.includes(capability)
-    const authorization = authorizationDecision({ requestId, actorType, capability, riskLevel, confirmation, override, scopeMatch })
-    const safety = governor.evaluate({ capability, consent: confirmation, scopeMatch, circuitState: circuit.state, text })
-
-    if (authorization.decision === "ACCESS_DENIED" || authorization.decision === "CONFIRMATION_REQUIRED") {
-      return res.status(authorization.decision === "CONFIRMATION_REQUIRED" ? 409 : 403).json({
+    const taskId = req.body.taskId
+    if (typeof taskId !== "string" || !taskId.trim() || taskId.length > 128 ||
+        typeof verifyGateAuthorization !== "function" || !ownerIdentity) {
+      const denied = authorizationDecision({
+        requestId, actorType: "unknown", capability, riskLevel: "critical",
+        confirmation: false, override: false, scopeMatch: false,
+      })
+      return res.status(403).json({
         request_id: requestId,
-        status: authorization.decision === "CONFIRMATION_REQUIRED" ? "confirmation_required" : "blocked",
-        code: identity ? "AUTHORIZATION_DENIED" : "OWNER_IDENTITY_UNVERIFIED",
+        status: "blocked",
+        code: "GATE_VERIFIER_OR_OWNER_IDENTITY_NOT_CONFIGURED",
+        authorization: denied,
+        execution_performed: false,
+        network_accessed: false,
+      })
+    }
+
+    let receipt = null
+    try {
+      receipt = await verifyGateAuthorization(req.body.gate_authorization, taskId, capability, ownerIdentity)
+    } catch (error) {
+      logger.warn("GateOne receipt verification unavailable", { requestId, code: error.code || "GATE_VERIFIER_ERROR" })
+    }
+
+    const receiptValid = receipt &&
+      receipt.issuer === "gateone" &&
+      receipt.allowed === true &&
+      receipt.task_id === taskId &&
+      receipt.actor_id === ownerIdentity &&
+      Array.isArray(receipt.audiences) && receipt.audiences.includes("devassist420") &&
+      Array.isArray(receipt.scopes) && receipt.scopes.includes(capability) &&
+      typeof receipt.authorization_id === "string" && receipt.authorization_id.length > 0 &&
+      typeof receipt.capability_id === "string" && receipt.capability_id.length > 0 &&
+      typeof receipt.policy_hash === "string" && receipt.policy_hash.length > 0
+
+    if (!receiptValid) {
+      const denied = authorizationDecision({
+        requestId, actorType: "unknown", capability, riskLevel: "critical",
+        confirmation: false, override: false, scopeMatch: false,
+      })
+      return res.status(403).json({
+        request_id: requestId,
+        status: "blocked",
+        code: "GATE_AUTHORIZATION_INVALID",
+        authorization: denied,
+        execution_performed: false,
+        network_accessed: false,
+      })
+    }
+
+    const authorization = {
+      request_id: requestId,
+      requested_action: capability,
+      decision: "GATE_AUTHORIZED",
+      reason: "verified_gateone_mldsa87_receipt",
+      ui_state: "Authorization",
+      actor_type: "owner",
+      actor_id: receipt.actor_id,
+      confirmation: false,
+      checkpoint_id: null,
+      override: false,
+      override_scope: null,
+      override_lifetime: null,
+      policy_modified: false,
+      user_alert: false,
+      options: ["continue"],
+      scar_id: `scar-${crypto.randomUUID()}`,
+      gate_auth_id: receipt.authorization_id,
+      gate_capability_id: receipt.capability_id,
+      policy_hash: receipt.policy_hash,
+      receipt_digest: receipt.digest,
+      network_accessed: false,
+      verdict: { algorithm: "ML-DSA-87", signature_status: "verified" },
+    }
+    const safety = governor.evaluate({
+      capability,
+      consent: false,
+      scopeMatch: true,
+      circuitState: circuit.state,
+      text,
+    })
+
+    recordEvidence({
+      request_id: requestId,
+      type: "gate_authorization_verified",
+      task_id: taskId,
+      authorization_id: receipt.authorization_id,
+      actor_id: receipt.actor_id,
+      capability_id: receipt.capability_id,
+      policy_hash: receipt.policy_hash,
+      receipt_digest: receipt.digest,
+      timestamp: new Date().toISOString(),
+      result: "ALLOW",
+      network_accessed: false,
+    })
+
+    if (safety.decision !== "allow") {
+      return res.status(403).json({
+        request_id: requestId,
+        status: "blocked",
         authorization,
         safety,
         user_alert: true,
         execution_performed: false,
         network_accessed: false,
       })
-    }
-    if (safety.decision !== "allow") {
-      return res.status(403).json({ request_id: requestId, status: "blocked", authorization, safety, user_alert: true, execution_performed: false, network_accessed: false })
     }
     if (capability !== "speak_response") {
       return res.status(503).json({
@@ -100,7 +191,16 @@ function createShortcutRoute({ executeInference, stateStore, logger, circuit = n
       })
     }
     if (typeof executeInference !== "function") {
-      return res.status(503).json({ request_id: requestId, status: "unavailable", code: "LOCAL_INFERENCE_NOT_CONFIGURED", execution_performed: false, network_accessed: false, external_network_accessed: false, authorization, safety })
+      return res.status(503).json({
+        request_id: requestId,
+        status: "unavailable",
+        code: "LOCAL_INFERENCE_NOT_CONFIGURED",
+        execution_performed: false,
+        network_accessed: false,
+        external_network_accessed: false,
+        authorization,
+        safety,
+      })
     }
 
     let inferenceCompleted = false
@@ -125,6 +225,8 @@ function createShortcutRoute({ executeInference, stateStore, logger, circuit = n
         const evidence = recordEvidence({
           request_id: requestId,
           type: "local_inference_completed",
+          task_id: taskId,
+          gate_authorization_id: receipt.authorization_id,
           input_hash: hash(text),
           output_hash: outputHash,
           timestamp,
@@ -136,6 +238,7 @@ function createShortcutRoute({ executeInference, stateStore, logger, circuit = n
         evidenceRecorded = true
         return {
           request_id: requestId,
+          task_id: taskId,
           status: "completed",
           final_output: output,
           routing: {
@@ -173,6 +276,7 @@ function createShortcutRoute({ executeInference, stateStore, logger, circuit = n
       logger.warn("Local Shortcut inference unavailable", { requestId, code: error.code || "INFERENCE_ERROR" })
       return res.status(statusCode).json({
         request_id: requestId,
+        task_id: taskId,
         status: "unavailable",
         code: error.code || "INFERENCE_ERROR",
         execution_performed: inferenceCompleted,
@@ -189,4 +293,4 @@ function createShortcutRoute({ executeInference, stateStore, logger, circuit = n
   }
 }
 
-module.exports = { MAX_TEXT_LENGTH, LocalCircuit, authorizationDecision, createShortcutRoute, validateRequest }
+module.exports = { MAX_TEXT_LENGTH, LocalCircuit, authorizationDecision, createShortcutRoute, recordEvidence, validateRequest }

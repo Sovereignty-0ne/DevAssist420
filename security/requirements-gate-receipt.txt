@@ -1,0 +1,4 @@
+# Optional runtime dependencies for signed GateOne receipt verification.
+# Install explicitly on the device that runs the DevAssist Node API.
+blake3==1.0.8
+liboqs-python==0.16.0.2

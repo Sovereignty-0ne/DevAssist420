@@ -5,8 +5,9 @@ const rateLimit = require("express-rate-limit")
 const { body, validationResult } = require("express-validator")
 const winston = require("winston")
 const { LocalStateStore } = require("./state-store")
-const { createShortcutRoute } = require("./local-control-plane")
+const { createShortcutRoute, recordEvidence } = require("./local-control-plane")
 const { createInferenceProvider } = require("./inference-provider")
+const { createGateReceiptVerifier } = require("./gate-receipt-verifier")
 
 const app = express()
 const HOST = process.env.HOST || "127.0.0.1"
@@ -18,6 +19,10 @@ if (!LOOPBACK_HOSTS.has(HOST) && !(HOST === "0.0.0.0" && containerBindAllowed)) 
 const PORT = Number(process.env.PORT || process.env.BRIDGE_PORT) || 9897
 const stateStore = new LocalStateStore()
 const infer = createInferenceProvider()
+const verifyGateAuthorization = createGateReceiptVerifier()
+const ownerIdentity = process.env.DEVASSIST_OWNER_ID || ""
+app.locals.verifyGateAuthorization = verifyGateAuthorization
+app.locals.ownerIdentity = ownerIdentity
 const rateLimitWindowMs = 15 * 60 * 1000
 const rateLimitMax = Number(process.env.DEVASSIST_RATE_LIMIT_MAX || 100)
 
@@ -32,6 +37,109 @@ const logger = winston.createLogger({ level: "info", format: winston.format.comb
 if (process.env.NODE_ENV !== "production") logger.add(new winston.transports.Console({ format: winston.format.simple() }))
 
 const validateChatInput = [body().custom((value) => { const message = value?.message; const messages = value?.messages; const validMessage = typeof message === "string" && message.trim().length > 0 && message.length <= 1000; const validMessages = Array.isArray(messages) && messages.length > 0 && messages.length <= 32 && messages.every((entry) => entry && ["system", "user", "assistant"].includes(entry.role) && typeof entry.content === "string" && entry.content.trim().length > 0 && entry.content.length <= 10000) && messages.some((entry) => entry.role === "user"); if (!validMessage && !validMessages) throw new Error("Provide message or a bounded messages array containing a user message"); if (value?.stream !== undefined && value.stream !== false) throw new Error("Streaming is not supported"); if (value?.context !== undefined && (!value.context || typeof value.context !== "object" || Array.isArray(value.context) || Buffer.byteLength(JSON.stringify(value.context)) > 65536)) throw new Error("context must be an object no larger than 64 KiB"); return true }), body("deviceId").optional().isUUID(), body("timestamp").optional().isNumeric(), body("maxTokens").optional().isInt({ min: 1, max: 8192 }), body("max_tokens").optional().isInt({ min: 1, max: 8192 }), body("modelId").optional().isString().trim().isLength({ min: 1, max: 120 }), body("runtimeMode").optional().isIn(["offline", "hybrid", "online"])]
+
+function rejectInvalidChatPayload(req, res, next) {
+  const errors = validationResult(req)
+  if (!errors.isEmpty()) {
+    return res.status(400).json({ error: "Validation failed", details: errors.array() })
+  }
+  return next()
+}
+
+function requireGateAuthorization(capability) {
+  return async (req, res, next) => {
+    if (!ownerIdentity || !process.env.GATEONE_MLDSA87_PUBLIC_KEY_B64 ||
+        typeof verifyGateAuthorization !== "function") {
+      return res.status(503).json({
+        error: "GateOne authorization is not configured",
+        code: "GATE_AUTHORITY_NOT_CONFIGURED",
+        execution_performed: false,
+        network_accessed: false,
+      })
+    }
+
+    const taskId = req.body?.taskId || req.get("X-Gate-Task-ID")
+    let receipt = req.body?.gate_authorization
+    if (!receipt) {
+      const encoded = req.get("X-Gate-Authorization")
+      if (typeof encoded === "string" && encoded.length <= 32768) {
+        try {
+          receipt = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"))
+        } catch {
+          receipt = null
+        }
+      }
+    }
+    if (typeof taskId !== "string" || !taskId.trim() || !receipt ||
+        typeof receipt !== "object" || Array.isArray(receipt)) {
+      recordEvidence({
+        type: "gate_authorization_denied",
+        task_id: typeof taskId === "string" ? taskId : null,
+        capability,
+        reason: "receipt_or_task_missing",
+        timestamp: new Date().toISOString(),
+        network_accessed: false,
+      })
+      return res.status(403).json({
+        error: "A task-bound GateOne receipt is required",
+        code: "GATE_AUTHORIZATION_REQUIRED",
+        execution_performed: false,
+        network_accessed: false,
+      })
+    }
+
+    let verified = null
+    try {
+      verified = await verifyGateAuthorization(receipt, taskId, capability, ownerIdentity)
+    } catch (error) {
+      logger.warn("GateOne authorization verifier failed", { code: error.code || "GATE_VERIFIER_ERROR" })
+    }
+    const valid = verified &&
+      verified.issuer === "gateone" &&
+      verified.allowed === true &&
+      verified.task_id === taskId &&
+      verified.actor_id === ownerIdentity &&
+      Array.isArray(verified.audiences) && verified.audiences.includes("devassist420") &&
+      Array.isArray(verified.scopes) && verified.scopes.includes(capability) &&
+      typeof verified.authorization_id === "string" && verified.authorization_id.length > 0 &&
+      typeof verified.capability_id === "string" && verified.capability_id.length > 0 &&
+      typeof verified.policy_hash === "string" && verified.policy_hash.length > 0
+
+    if (!valid) {
+      recordEvidence({
+        type: "gate_authorization_denied",
+        task_id: taskId,
+        capability,
+        reason: "receipt_verification_failed",
+        timestamp: new Date().toISOString(),
+        network_accessed: false,
+      })
+      return res.status(403).json({
+        error: "GateOne authorization is invalid or out of scope",
+        code: "GATE_AUTHORIZATION_INVALID",
+        execution_performed: false,
+        network_accessed: false,
+      })
+    }
+
+    req.gateAuthorization = verified
+    req.gateTaskId = taskId
+    recordEvidence({
+      type: "gate_authorization_verified",
+      task_id: taskId,
+      authorization_id: verified.authorization_id,
+      actor_id: verified.actor_id,
+      capability_id: verified.capability_id,
+      policy_hash: verified.policy_hash,
+      receipt_digest: verified.digest,
+      timestamp: new Date().toISOString(),
+      result: "ALLOW",
+      network_accessed: false,
+    })
+    return next()
+  }
+}
+
 function handleHealthCheck(req, res) { res.json({ status: "healthy", timestamp: new Date().toISOString(), version: "4.2.0", localOnly: LOOPBACK_HOSTS.has(HOST) || (HOST === "0.0.0.0" && containerBindAllowed) }) }
 function handleSecurityReport(req, res) { res.json(stateStore.getSecurityReport()) }
 function handleModels(req, res) { res.json({ active: stateStore.selectedModel, models: stateStore.supportedModels }) }
@@ -77,6 +185,16 @@ async function handleChat(req, res) {
       network_accessed: true,
       external_network_accessed: false,
       network_scope: "loopback",
+      task_id: req.gateTaskId,
+      authorization: {
+        gate_auth_id: req.gateAuthorization.authorization_id,
+        actor_id: req.gateAuthorization.actor_id,
+        capability_id: req.gateAuthorization.capability_id,
+        policy_hash: req.gateAuthorization.policy_hash,
+        receipt_digest: req.gateAuthorization.digest,
+        algorithm: "ML-DSA-87",
+        signature_status: "verified",
+      },
     })
   } catch (error) {
     const unavailable = error.statusCode === 503
@@ -100,16 +218,16 @@ async function handleChat(req, res) {
 }
 
 app.get(["/api/v1/health", "/api/health"], handleHealthCheck)
-app.get(["/api/v1/security/report", "/api/security/report"], handleSecurityReport)
-app.get(["/api/v1/models", "/api/models"], handleModels)
-app.post(["/api/v1/models/active", "/api/models/active"], handleModelSelection)
-app.post(["/api/v1/runtime/mode", "/api/runtime/mode"], handleRuntimeMode)
-app.post(["/api/v1/runtime/max-tokens", "/api/runtime/max-tokens"], handleMaxTokens)
-app.get(["/api/v1/memory", "/api/memory"], handleMemoryList)
-app.post(["/api/v1/memory", "/api/memory"], handleMemoryCreate)
-app.delete(["/api/v1/memory/:id", "/api/memory/:id"], handleMemoryDelete)
-app.post(["/api/v1/chat", "/api/chat"], validateChatInput, handleChat)
-app.post("/api/v1/shortcut/route", createShortcutRoute({ executeInference: ({ text, modelId, maxTokens }) => infer({ messages: [{ role: "user", content: text }], maxTokens, modelId, context: { source: "shortcut" } }), stateStore, logger }))
+app.get(["/api/v1/security/report", "/api/security/report"], requireGateAuthorization("security.read"), handleSecurityReport)
+app.get(["/api/v1/models", "/api/models"], requireGateAuthorization("runtime.read"), handleModels)
+app.post(["/api/v1/models/active", "/api/models/active"], requireGateAuthorization("runtime.configure"), handleModelSelection)
+app.post(["/api/v1/runtime/mode", "/api/runtime/mode"], requireGateAuthorization("runtime.configure"), handleRuntimeMode)
+app.post(["/api/v1/runtime/max-tokens", "/api/runtime/max-tokens"], requireGateAuthorization("runtime.configure"), handleMaxTokens)
+app.get(["/api/v1/memory", "/api/memory"], requireGateAuthorization("memory.read"), handleMemoryList)
+app.post(["/api/v1/memory", "/api/memory"], requireGateAuthorization("memory.write"), handleMemoryCreate)
+app.delete(["/api/v1/memory/:id", "/api/memory/:id"], requireGateAuthorization("memory.delete"), handleMemoryDelete)
+app.post(["/api/v1/chat", "/api/chat"], validateChatInput, rejectInvalidChatPayload, requireGateAuthorization("provider.call"), handleChat)
+app.post("/api/v1/shortcut/route", createShortcutRoute({ executeInference: ({ text, modelId, maxTokens }) => infer({ messages: [{ role: "user", content: text }], maxTokens, modelId, context: { source: "shortcut" } }), stateStore, logger, verifyGateAuthorization, ownerIdentity: process.env.DEVASSIST_OWNER_ID || "" }))
 app.use((error, req, res, _next) => { logger.error("Unhandled error", { error: error.message, stack: error.stack }); res.status(500).json({ error: "Internal server error" }) })
 app.use("*", (req, res) => res.status(404).json({ error: "Not found" }))
 if (require.main === module) app.listen(PORT, HOST, () => console.log(`DevAssist API server running on ${HOST}:${PORT}`))
