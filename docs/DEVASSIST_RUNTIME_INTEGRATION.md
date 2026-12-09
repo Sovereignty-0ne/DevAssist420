@@ -96,21 +96,13 @@ A successful file write or static inspection is not a build/test result.
 
 ## Shortcut route execution truth
 
-The Shortcut route dispatches the `speak_response` capability through the configured loopback inference provider. Identity is taken only from the trusted upstream `req.sovereigntyIdentity` context; caller-supplied `actor_type`, `scope_match`, `confirmation`, and `override` fields are ignored. No such verified Gate/Keycloak identity middleware is currently mounted, so the route denies all requests with `OWNER_IDENTITY_UNVERIFIED`. Other capabilities (including command execution, memory mutation, and policy changes) remain unavailable even when an owner authorization override is present; no command or mutation executor is wired. The route does not synthesize a response from runtime metadata. If
-`DEVASSIST_INFERENCE_URL` is absent or the provider fails, the route returns
-an unavailable error and does not report execution as completed. Successful
-provider responses are explicitly marked as loopback network access. No
-ML-DSA signature is produced by this route: its verdict is marked
-`unattested` with `signature_status: not_implemented` until a real signer and
-verification path are integrated.
+The Shortcut route dispatches the `speak_response` capability through the configured loopback inference provider. Identity is taken only from the trusted upstream `req.sovereigntyIdentity` context; caller-supplied `actor_type`, `scope_match`, `confirmation`, and `override` fields are ignored. No such verified Gate/Keycloak identity middleware is currently mounted, so the route denies all requests with `OWNER_IDENTITY_UNVERIFIED`. Other capabilities (including command execution, memory mutation, and policy changes) remain unavailable even when an owner authorization override is present; no command or mutation executor is wired. The route does not synthesize a response from runtime metadata. A verified GateOne receipt authorizes only the receipt's task and capability; it does not sign the model output. If `DEVASSIST_INFERENCE_URL` is absent or the provider fails, the route returns an unavailable error and does not report execution as completed. Successful provider responses are explicitly marked as loopback network access. The authorization receipt verdict is `ML-DSA-87 / verified`; the separate model-output verdict remains `unattested` with `signature_status: not_implemented`.
 
 
 ## Remaining production blockers found during source review
 
 - **Owner identity:** no trusted Gate/Keycloak middleware currently mounts
-  `req.sovereigntyIdentity`. Shortcut requests therefore fail closed with
-  `OWNER_IDENTITY_UNVERIFIED`. Caller-provided actor, scope, confirmation, and
-  override fields are not identity proof.
+  `req.sovereigntyIdentity`. Shortcut requests now require a GateOne-signed authorization receipt. The Node API invokes the local Python verifier, which checks the BLAKE3-512 digest and ML-DSA-87 signature against `GATEONE_MLDSA87_PUBLIC_KEY_B64`; the receipt must bind the submitted task ID, requested capability, `devassist420` audience, and configured `DEVASSIST_OWNER_ID`. Missing Python PQC dependencies, public key, owner ID, receipt, or a failed check denies execution. Caller-provided actor, scope, confirmation, and override fields are not identity proof.
 - **JWT:** the Python client can forward a bearer token, but the Node API does
   not verify its signature, issuer, audience, expiry, or claims.
 - **Audit durability:** `recordEvidence` appends JSONL to a local file. It does
@@ -122,9 +114,24 @@ verification path are integrated.
   returns defaults, which can conceal corruption and appear as data loss.
   HMAC-SHA256 memory tags provide integrity checks only; they are not encryption
   or owner identity authentication.
-- **PQC:** the Shortcut/SafetyGovernor response now explicitly reports
-  `algorithm: none` and `signature_status: not_implemented`; no ML-DSA
-  signature is claimed.
+- **PQC:** GateOne authorization receipts are verified with ML-DSA-87 when the
+  local Python PQC dependencies and pinned public key are configured. The
+  model output itself remains unsigned and is explicitly marked
+  `algorithm: none` / `signature_status: not_implemented`.
 
 These are explicit blockers, not passing controls. Do not expose the API beyond
 loopback or treat this branch as production authenticated.
+
+
+## GateOne receipt configuration
+
+The Shortcut route's authorization path requires these local runtime settings:
+
+- `DEVASSIST_OWNER_ID`: exact owner identity expected in the signed receipt.
+- `GATEONE_MLDSA87_PUBLIC_KEY_B64`: trusted GateOne ML-DSA-87 public key.
+- `DEVASSIST_PYTHON`: optional Python executable override (default `python3`).
+- Install the optional pinned verifier dependencies with `python3 -m pip install -r security/requirements-gate-receipt.txt`.
+
+The request must include `taskId`, `capability`, and the GateOne `gate_authorization` receipt. The verifier runs locally with `spawn` (no shell) and fails closed on timeout, missing dependencies, invalid digest, invalid signature, expired receipt, wrong audience, task mismatch, or scope mismatch.
+
+GateOne's Python runtime can issue a signed receipt after its Genesis v3 authorization decision when an owner-controlled ML-DSA-87 signer callback is supplied. No HTTP receipt transport is claimed here; automatic receipt acquisition remains an integration item. The local inference response remains unattested even when its authorization receipt verifies.
