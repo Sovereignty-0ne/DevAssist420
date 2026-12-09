@@ -37,6 +37,14 @@ if (process.env.NODE_ENV !== "production") logger.add(new winston.transports.Con
 
 const validateChatInput = [body().custom((value) => { const message = value?.message; const messages = value?.messages; const validMessage = typeof message === "string" && message.trim().length > 0 && message.length <= 1000; const validMessages = Array.isArray(messages) && messages.length > 0 && messages.length <= 32 && messages.every((entry) => entry && ["system", "user", "assistant"].includes(entry.role) && typeof entry.content === "string" && entry.content.trim().length > 0 && entry.content.length <= 10000) && messages.some((entry) => entry.role === "user"); if (!validMessage && !validMessages) throw new Error("Provide message or a bounded messages array containing a user message"); if (value?.stream !== undefined && value.stream !== false) throw new Error("Streaming is not supported"); if (value?.context !== undefined && (!value.context || typeof value.context !== "object" || Array.isArray(value.context) || Buffer.byteLength(JSON.stringify(value.context)) > 65536)) throw new Error("context must be an object no larger than 64 KiB"); return true }), body("deviceId").optional().isUUID(), body("timestamp").optional().isNumeric(), body("maxTokens").optional().isInt({ min: 1, max: 8192 }), body("max_tokens").optional().isInt({ min: 1, max: 8192 }), body("modelId").optional().isString().trim().isLength({ min: 1, max: 120 }), body("runtimeMode").optional().isIn(["offline", "hybrid", "online"])]
 
+function rejectInvalidChatPayload(req, res, next) {
+  const errors = validationResult(req)
+  if (!errors.isEmpty()) {
+    return res.status(400).json({ error: "Validation failed", details: errors.array() })
+  }
+  return next()
+}
+
 function requireGateAuthorization(capability) {
   return async (req, res, next) => {
     if (!ownerIdentity || !process.env.GATEONE_MLDSA87_PUBLIC_KEY_B64 ||
@@ -217,7 +225,7 @@ app.post(["/api/v1/runtime/max-tokens", "/api/runtime/max-tokens"], requireGateA
 app.get(["/api/v1/memory", "/api/memory"], requireGateAuthorization("memory.read"), handleMemoryList)
 app.post(["/api/v1/memory", "/api/memory"], requireGateAuthorization("memory.write"), handleMemoryCreate)
 app.delete(["/api/v1/memory/:id", "/api/memory/:id"], requireGateAuthorization("memory.delete"), handleMemoryDelete)
-app.post(["/api/v1/chat", "/api/chat"], validateChatInput, requireGateAuthorization("provider.call"), handleChat)
+app.post(["/api/v1/chat", "/api/chat"], validateChatInput, rejectInvalidChatPayload, requireGateAuthorization("provider.call"), handleChat)
 app.post("/api/v1/shortcut/route", createShortcutRoute({ executeInference: ({ text, modelId, maxTokens }) => infer({ messages: [{ role: "user", content: text }], maxTokens, modelId, context: { source: "shortcut" } }), stateStore, logger, verifyGateAuthorization, ownerIdentity: process.env.DEVASSIST_OWNER_ID || "" }))
 app.use((error, req, res, _next) => { logger.error("Unhandled error", { error: error.message, stack: error.stack }); res.status(500).json({ error: "Internal server error" }) })
 app.use("*", (req, res) => res.status(404).json({ error: "Not found" }))
