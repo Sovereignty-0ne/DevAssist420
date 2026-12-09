@@ -6,6 +6,7 @@ import base64
 import json
 import os
 import sqlite3
+import stat
 import sys
 from pathlib import Path
 from datetime import datetime, timezone
@@ -74,10 +75,17 @@ def consume_once(authorization_id, audience, digest):
     database = Path(configured).expanduser() if configured else Path.home() / ".devassist" / "gate-receipts.sqlite3"
     if not database.is_absolute() or database == Path("/") or database.name in {"", ".", ".."}:
         return False
-    database.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not database.parent.exists():
+        database.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            os.chmod(database.parent, 0o700)
+        except OSError:
+            return False
     try:
-        os.chmod(database.parent, 0o700)
+        parent_mode = stat.S_IMODE(database.parent.stat().st_mode)
     except OSError:
+        return False
+    if parent_mode & 0o077:
         return False
     if database.exists() and database.is_symlink():
         return False
