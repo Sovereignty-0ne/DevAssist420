@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Fail-closed verifier for GateOne BLAKE3-512 / ML-DSA-87 receipts."""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import sys
+from datetime import datetime, timezone
+
+from blake3 import blake3
+
+REQUIRED = {
+    "schema_version", "hash_algorithm", "signature_algorithm", "issuer",
+    "audiences", "task_id", "authorization_id", "allowed", "actor_id",
+    "capability_id", "scopes", "policy_hash", "evidence_sequence",
+    "issued_at", "expires_at", "digest", "signature_b64",
+}
+
+
+def verify(receipt, task_id, capability, public_key_b64):
+    if not isinstance(receipt, dict) or set(receipt) != REQUIRED:
+        return False, "RECEIPT_SCHEMA_INVALID"
+    if receipt["schema_version"] != "sovereignty.gate.authorization.v1":
+        return False, "RECEIPT_SCHEMA_UNSUPPORTED"
+    if receipt["hash_algorithm"] != "BLAKE3-512" or receipt["signature_algorithm"] != "ML-DSA-87":
+        return False, "RECEIPT_ALGORITHM_UNSUPPORTED"
+    if receipt["issuer"] != "gateone" or receipt["allowed"] is not True:
+        return False, "RECEIPT_NOT_AUTHORIZED"
+    if "devassist420" not in receipt["audiences"]:
+        return False, "RECEIPT_AUDIENCE_MISMATCH"
+    if receipt["task_id"] != task_id:
+        return False, "RECEIPT_TASK_MISMATCH"
+    if not isinstance(receipt["scopes"], list) or capability not in receipt["scopes"]:
+        return False, "RECEIPT_SCOPE_MISMATCH"
+    if not all(isinstance(receipt.get(k), str) and receipt[k].strip() for k in (
+        "authorization_id", "actor_id", "capability_id", "policy_hash",
+        "issued_at", "expires_at", "digest", "signature_b64"
+    )):
+        return False, "RECEIPT_BINDING_MISSING"
+    if len(receipt["digest"]) != 128:
+        return False, "RECEIPT_DIGEST_LENGTH_INVALID"
+    unsigned = {key: receipt[key] for key in REQUIRED if key not in {"digest", "signature_b64"}}
+    canonical = json.dumps(unsigned, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    digest = blake3(canonical).hexdigest(length=64)
+    if digest != receipt["digest"]:
+        return False, "RECEIPT_DIGEST_MISMATCH"
+    try:
+        issued = datetime.fromisoformat(receipt["issued_at"].replace("Z", "+00:00"))
+        expires = datetime.fromisoformat(receipt["expires_at"].replace("Z", "+00:00"))
+        if issued.tzinfo is None or expires.tzinfo is None:
+            return False, "RECEIPT_TIMEZONE_MISSING"
+        now = datetime.now(timezone.utc)
+        if issued.timestamp() > now.timestamp() + 30 or expires <= now or expires <= issued:
+            return False, "RECEIPT_EXPIRED_OR_NOT_YET_VALID"
+        signature = base64.b64decode(receipt["signature_b64"], validate=True)
+        public_key = base64.b64decode(public_key_b64, validate=True)
+        import oqs
+        with oqs.Signature("ML-DSA-87") as verifier:
+            if verifier.verify(bytes.fromhex(digest), signature, public_key) is not True:
+                return False, "RECEIPT_SIGNATURE_INVALID"
+    except ImportError:
+        return False, "PQC_BACKEND_UNAVAILABLE"
+    except (ValueError, TypeError, OverflowError):
+        return False, "RECEIPT_CRYPTO_OR_TIME_INVALID"
+    return True, "GATE_RECEIPT_VERIFIED"
+
+
+def main():
+    try:
+        request = json.load(sys.stdin)
+        public_key = os.environ.get("GATEONE_MLDSA87_PUBLIC_KEY_B64", "")
+        if not public_key:
+            raise ValueError("GATEONE_MLDSA87_PUBLIC_KEY_B64 is not configured")
+        ok, reason = verify(
+            request.get("receipt"),
+            request.get("task_id"),
+            request.get("capability"),
+            public_key,
+        )
+        result = {"verified": ok, "reason": reason}
+        if ok:
+            result["receipt"] = request["receipt"]
+        sys.stdout.write(json.dumps(result, separators=(",", ":")))
+        return 0 if ok else 1
+    except Exception as exc:
+        sys.stdout.write(json.dumps({"verified": False, "reason": "VERIFIER_UNAVAILABLE", "detail": str(exc)}, separators=(",", ":")))
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
