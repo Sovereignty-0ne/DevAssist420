@@ -31,7 +31,7 @@ test("a caller-provided isValidFor method is not accepted as a signature proof",
       capability: "parallel.execute",
       gate_authorization: { isValidFor: () => true },
     },
-    app: { locals: { verifyGateAuthorization: async () => null } },
+    app: { locals: { ownerIdentity: "owner:device", verifyGateAuthorization: async () => null } },
   };
   const res = response();
   await requireParallelGateAuthorization(req, res, () => {});
@@ -47,10 +47,11 @@ test("verified signed task-bound receipt proceeds", async () => {
     authorization_id: "auth-1",
   };
   const middleware = createParallelGateAuthorizationMiddleware({
-    verifyGateAuthorization: async (raw, taskId, capability) => {
+    verifyGateAuthorization: async (raw, taskId, capability, expectedActorId) => {
       expect(raw.signature_b64).toBe("signed");
       expect(taskId).toBe("task-1");
       expect(capability).toBe("parallel.execute");
+      expect(expectedActorId).toBe("owner:device");
       return receipt;
     },
   });
@@ -60,6 +61,7 @@ test("verified signed task-bound receipt proceeds", async () => {
       capability: "parallel.execute",
       gate_authorization: { signature_b64: "signed" },
     },
+    app: { locals: { ownerIdentity: "owner:device" } },
   };
   const res = response();
   let continued = false;
