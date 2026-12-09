@@ -135,3 +135,23 @@ The Shortcut route's authorization path requires these local runtime settings:
 The request must include `taskId`, `capability`, and the GateOne `gate_authorization` receipt. The verifier runs locally with `spawn` (no shell), uses an SQLite one-use ledger keyed by authorization ID and audience, and fails closed on timeout, missing dependencies, invalid digest, invalid signature, expired receipt, replay, wrong audience, task mismatch, or scope mismatch.
 
 GateOne's Python runtime can issue a signed receipt after its Genesis v3 authorization decision when an owner-controlled ML-DSA-87 signer callback is supplied. No HTTP receipt transport is claimed here; automatic receipt acquisition remains an integration item. The local inference response remains unattested even when its authorization receipt verifies.
+
+
+## Protected API scope map
+
+The Node API now applies the same signed GateOne verifier to these stateful or sensitive routes:
+
+| Route family | Required receipt scope |
+|---|---|
+| Chat / provider dispatch | `provider.call` |
+| Memory read | `memory.read` |
+| Memory create | `memory.write` |
+| Memory delete | `memory.delete` |
+| Model inventory | `runtime.read` |
+| Model selection / runtime configuration | `runtime.configure` |
+| Security report | `security.read` |
+| Shortcut inference | `speak_response` |
+
+POST requests provide `taskId` and `gate_authorization` in the JSON body. GET requests provide `X-Gate-Task-ID` and `X-Gate-Authorization`, where the latter is a base64url-encoded receipt JSON object. Every receipt is one-use per audience; the local SQLite replay store rejects reuse of an authorization ID.
+
+Health checks remain public and disclose only the bounded health status. The API denies protected operations when owner identity, the pinned GateOne public key, Python PQC dependencies, the replay database, or the receipt is unavailable. These records are append-only application evidence, not yet the independently verifiable SCAR ledger.
