@@ -7,6 +7,7 @@ const winston = require("winston")
 const { LocalStateStore } = require("./state-store")
 const { createShortcutRoute } = require("./local-control-plane")
 const { createInferenceProvider } = require("./inference-provider")
+const { createGateReceiptVerifier } = require("./gate-receipt-verifier")
 
 const app = express()
 const HOST = process.env.HOST || "127.0.0.1"
@@ -18,6 +19,7 @@ if (!LOOPBACK_HOSTS.has(HOST) && !(HOST === "0.0.0.0" && containerBindAllowed)) 
 const PORT = Number(process.env.PORT || process.env.BRIDGE_PORT) || 9897
 const stateStore = new LocalStateStore()
 const infer = createInferenceProvider()
+const verifyGateAuthorization = createGateReceiptVerifier()
 const rateLimitWindowMs = 15 * 60 * 1000
 const rateLimitMax = Number(process.env.DEVASSIST_RATE_LIMIT_MAX || 100)
 
@@ -109,7 +111,7 @@ app.get(["/api/v1/memory", "/api/memory"], handleMemoryList)
 app.post(["/api/v1/memory", "/api/memory"], handleMemoryCreate)
 app.delete(["/api/v1/memory/:id", "/api/memory/:id"], handleMemoryDelete)
 app.post(["/api/v1/chat", "/api/chat"], validateChatInput, handleChat)
-app.post("/api/v1/shortcut/route", createShortcutRoute({ executeInference: ({ text, modelId, maxTokens }) => infer({ messages: [{ role: "user", content: text }], maxTokens, modelId, context: { source: "shortcut" } }), stateStore, logger }))
+app.post("/api/v1/shortcut/route", createShortcutRoute({ executeInference: ({ text, modelId, maxTokens }) => infer({ messages: [{ role: "user", content: text }], maxTokens, modelId, context: { source: "shortcut" } }), stateStore, logger, verifyGateAuthorization, ownerIdentity: process.env.DEVASSIST_OWNER_ID || "" }))
 app.use((error, req, res, _next) => { logger.error("Unhandled error", { error: error.message, stack: error.stack }); res.status(500).json({ error: "Internal server error" }) })
 app.use("*", (req, res) => res.status(404).json({ error: "Not found" }))
 if (require.main === module) app.listen(PORT, HOST, () => console.log(`DevAssist API server running on ${HOST}:${PORT}`))
