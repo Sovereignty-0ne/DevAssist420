@@ -1,23 +1,54 @@
 "use strict";
 
 /**
- * Fail-closed middleware for routes that perform Parallel-12 work.
- * The trusted Gate adapter must attach a verified, task-bound authorization
- * receipt to req.sovereigntyAuthorization. This module never mints receipts.
+ * Fail-closed middleware for Parallel routes.
+ * A plain object or isValidFor() method is not a trust proof. The verifier
+ * must validate the signed GateOne receipt with the pinned ML-DSA-87 key.
  */
-function requireParallelGateAuthorization(req, res, next) {
-  const receipt = req.sovereigntyAuthorization;
-  const taskId = req.body && req.body.taskId;
-  if (!receipt || typeof receipt.isValidFor !== "function" ||
-      typeof taskId !== "string" || taskId.length === 0 ||
-      receipt.isValidFor(taskId) !== true) {
-    return res.status(403).json({
-      error: "Parallel execution denied",
-      code: "GATE_AUTHORIZATION_REQUIRED"
-    });
-  }
-  req.parallelTaskId = taskId;
-  return next();
+function createParallelGateAuthorizationMiddleware({ verifyGateAuthorization }) {
+  return async function requireParallelGateAuthorization(req, res, next) {
+    const taskId = req.body && req.body.taskId;
+    const capability = req.body && req.body.capability;
+    const receipt = req.body && req.body.gate_authorization;
+    if (typeof verifyGateAuthorization !== "function" ||
+        typeof taskId !== "string" || !taskId.trim() ||
+        typeof capability !== "string" || !capability.trim() ||
+        !receipt || typeof receipt !== "object" || Array.isArray(receipt)) {
+      return res.status(403).json({
+        error: "Parallel execution denied",
+        code: "GATE_AUTHORIZATION_REQUIRED"
+      });
+    }
+
+    let verified = null;
+    try {
+      verified = await verifyGateAuthorization(receipt, taskId, capability);
+    } catch {
+      verified = null;
+    }
+    if (!verified || verified.task_id !== taskId ||
+        verified.allowed !== true || !Array.isArray(verified.scopes) ||
+        !verified.scopes.includes(capability)) {
+      return res.status(403).json({
+        error: "Parallel execution denied",
+        code: "GATE_AUTHORIZATION_INVALID"
+      });
+    }
+
+    req.sovereigntyAuthorization = verified;
+    req.parallelTaskId = taskId;
+    return next();
+  };
 }
 
-module.exports = { requireParallelGateAuthorization };
+function requireParallelGateAuthorization(req, res, next) {
+  const verifier = req.app && req.app.locals && req.app.locals.verifyGateAuthorization;
+  return createParallelGateAuthorizationMiddleware({
+    verifyGateAuthorization: verifier
+  })(req, res, next);
+}
+
+module.exports = {
+  createParallelGateAuthorizationMiddleware,
+  requireParallelGateAuthorization,
+};
