@@ -132,6 +132,6 @@ The Shortcut route's authorization path requires these local runtime settings:
 - `DEVASSIST_PYTHON`: optional Python executable override (default `python3`).
 - Install the optional pinned verifier dependencies with `python3 -m pip install -r security/requirements-gate-receipt.txt`.
 
-The request must include `taskId`, `capability`, and the GateOne `gate_authorization` receipt. The verifier runs locally with `spawn` (no shell) and fails closed on timeout, missing dependencies, invalid digest, invalid signature, expired receipt, wrong audience, task mismatch, or scope mismatch.
+The request must include `taskId`, `capability`, and the GateOne `gate_authorization` receipt. The verifier runs locally with `spawn` (no shell), uses an SQLite one-use ledger keyed by authorization ID and audience, and fails closed on timeout, missing dependencies, invalid digest, invalid signature, expired receipt, replay, wrong audience, task mismatch, or scope mismatch.
 
 GateOne's Python runtime can issue a signed receipt after its Genesis v3 authorization decision when an owner-controlled ML-DSA-87 signer callback is supplied. No HTTP receipt transport is claimed here; automatic receipt acquisition remains an integration item. The local inference response remains unattested even when its authorization receipt verifies.
