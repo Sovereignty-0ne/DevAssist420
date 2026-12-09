@@ -49,6 +49,7 @@ def _run(receipt, public_key_b64, database_path):
             "receipt": receipt,
             "task_id": "task-1",
             "capability": "speak_response",
+            "expected_actor_id": "owner:device",
         }),
         text=True,
         capture_output=True,
