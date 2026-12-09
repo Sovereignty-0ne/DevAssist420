@@ -89,7 +89,7 @@ function createShortcutRoute({
 
     let receipt = null
     try {
-      receipt = await verifyGateAuthorization(req.body.gate_authorization, taskId, capability)
+      receipt = await verifyGateAuthorization(req.body.gate_authorization, taskId, capability, ownerIdentity)
     } catch (error) {
       logger.warn("GateOne receipt verification unavailable", { requestId, code: error.code || "GATE_VERIFIER_ERROR" })
     }
