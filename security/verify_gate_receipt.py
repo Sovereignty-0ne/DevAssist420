@@ -21,7 +21,7 @@ REQUIRED = {
 }
 
 
-def verify(receipt, task_id, capability, public_key_b64):
+def verify(receipt, task_id, capability, expected_actor_id, public_key_b64):
     if not isinstance(receipt, dict) or set(receipt) != REQUIRED:
         return False, "RECEIPT_SCHEMA_INVALID"
     if receipt["schema_version"] != "sovereignty.gate.authorization.v1":
@@ -34,6 +34,8 @@ def verify(receipt, task_id, capability, public_key_b64):
         return False, "RECEIPT_AUDIENCE_MISMATCH"
     if receipt["task_id"] != task_id:
         return False, "RECEIPT_TASK_MISMATCH"
+    if not isinstance(expected_actor_id, str) or receipt["actor_id"] != expected_actor_id:
+        return False, "RECEIPT_ACTOR_MISMATCH"
     if not isinstance(receipt["scopes"], list) or capability not in receipt["scopes"]:
         return False, "RECEIPT_SCOPE_MISMATCH"
     if not all(isinstance(receipt.get(k), str) and receipt[k].strip() for k in (
@@ -135,6 +137,7 @@ def main():
             request.get("receipt"),
             request.get("task_id"),
             request.get("capability"),
+            request.get("expected_actor_id"),
             public_key,
         )
         if ok and not consume_once(
