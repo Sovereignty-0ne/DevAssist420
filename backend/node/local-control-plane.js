@@ -293,4 +293,4 @@ function createShortcutRoute({
   }
 }
 
-module.exports = { MAX_TEXT_LENGTH, LocalCircuit, authorizationDecision, createShortcutRoute, validateRequest }
+module.exports = { MAX_TEXT_LENGTH, LocalCircuit, authorizationDecision, createShortcutRoute, recordEvidence, validateRequest }
