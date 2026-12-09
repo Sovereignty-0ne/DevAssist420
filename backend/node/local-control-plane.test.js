@@ -77,7 +77,7 @@ describe("authorization-aware Shortcut route", () => {
     const before = inferenceCalls
     const result = await post({ text: "speak this", actor_type: "owner", capability: "speak_response" })
     expect(result.statusCode).toBe(403)
-    expect(result.body.code).toBe("OWNER_IDENTITY_UNVERIFIED")
+    expect(result.body.code).toBe("GATE_VERIFIER_OR_OWNER_IDENTITY_NOT_CONFIGURED")
     expect(result.body.authorization.decision).toBe("ACCESS_DENIED")
     expect(result.body.authorization.reason).toBe("unknown_actor")
     expect(result.body.execution_performed).toBe(false)
@@ -88,7 +88,7 @@ describe("authorization-aware Shortcut route", () => {
     const before = inferenceCalls
     const result = await post({ text: "run this", actor_type: "owner", capability: "execute_local_command", risk_level: "high", confirmation: true, override: true })
     expect(result.statusCode).toBe(403)
-    expect(result.body.code).toBe("OWNER_IDENTITY_UNVERIFIED")
+    expect(result.body.code).toBe("GATE_VERIFIER_OR_OWNER_IDENTITY_NOT_CONFIGURED")
     expect(result.body.authorization.decision).toBe("ACCESS_DENIED")
     expect(result.body.execution_performed).toBe(false)
     expect(inferenceCalls).toBe(before)
@@ -100,7 +100,7 @@ describe("authorization-aware Shortcut route", () => {
     expect(result.statusCode).toBe(403)
     expect(result.body.authorization.decision).toBe("ACCESS_DENIED")
     expect(result.body.authorization.reason).toBe("unknown_actor")
-    expect(result.body.code).toBe("OWNER_IDENTITY_UNVERIFIED")
+    expect(result.body.code).toBe("GATE_VERIFIER_OR_OWNER_IDENTITY_NOT_CONFIGURED")
     expect(result.body.execution_performed).toBe(false)
     expect(inferenceCalls).toBe(before)
   })
