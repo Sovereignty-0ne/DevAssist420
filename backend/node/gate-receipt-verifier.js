@@ -9,15 +9,16 @@ function createGateReceiptVerifier({
   timeoutMs = 5000,
   scriptPath = path.resolve(__dirname, "../../security/verify_gate_receipt.py"),
 } = {}) {
-  return function verifyGateReceipt(receipt, taskId, capability) {
+  return function verifyGateReceipt(receipt, taskId, capability, expectedActorId = "") {
     return new Promise((resolve) => {
       if (!publicKeyB64 || typeof taskId !== "string" || !taskId.trim() ||
-          typeof capability !== "string" || !capability.trim()) {
+          typeof capability !== "string" || !capability.trim() ||
+          typeof expectedActorId !== "string" || !expectedActorId.trim()) {
         return resolve(null);
       }
       let input;
       try {
-        input = JSON.stringify({ receipt, task_id: taskId, capability });
+        input = JSON.stringify({ receipt, task_id: taskId, capability, expected_actor_id: expectedActorId });
       } catch {
         return resolve(null);
       }
