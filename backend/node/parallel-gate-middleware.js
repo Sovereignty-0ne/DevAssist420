@@ -9,10 +9,12 @@ function createParallelGateAuthorizationMiddleware({ verifyGateAuthorization }) 
   return async function requireParallelGateAuthorization(req, res, next) {
     const taskId = req.body && req.body.taskId;
     const capability = req.body && req.body.capability;
+    const expectedActorId = req.app && req.app.locals && req.app.locals.ownerIdentity;
     const receipt = req.body && req.body.gate_authorization;
     if (typeof verifyGateAuthorization !== "function" ||
         typeof taskId !== "string" || !taskId.trim() ||
         typeof capability !== "string" || !capability.trim() ||
+        typeof expectedActorId !== "string" || !expectedActorId.trim() ||
         !receipt || typeof receipt !== "object" || Array.isArray(receipt)) {
       return res.status(403).json({
         error: "Parallel execution denied",
@@ -22,7 +24,7 @@ function createParallelGateAuthorizationMiddleware({ verifyGateAuthorization }) 
 
     let verified = null;
     try {
-      verified = await verifyGateAuthorization(receipt, taskId, capability);
+      verified = await verifyGateAuthorization(receipt, taskId, capability, expectedActorId);
     } catch {
       verified = null;
     }
