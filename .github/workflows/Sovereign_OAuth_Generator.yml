@@ -106,8 +106,8 @@ jobs:
       - name: Install Python dependencies
         run: |
           pip install --upgrade pip
-          pip install -r .github/workflows/Requirements.txt
-          pip install flake8 safety
+          pip install -r backend/python/requirements.txt -r security/requirements.txt
+          pip install flake8 pytest pytest-cov pip-audit
 
       - name: Lint with flake8
         run: flake8 --count --select=E9,F63,F7,F82 --show-source --statistics
@@ -119,8 +119,8 @@ jobs:
 
       - name: Dependency safety check
         run: |
-          safety check -r .github/workflows/Requirements.txt --output text
-          safety check -r requirements.txt --output text
+          pip-audit -r backend/python/requirements.txt
+          pip-audit -r security/requirements.txt
 
   # =========================================================
   # NODE CHECK
@@ -142,11 +142,12 @@ jobs:
           node-version: 25
 
       - name: Install Node dependencies
-        run: npm ci --ignore-scripts --no-audit --no-fund
+        run: npm ci --prefix backend --ignore-scripts --no-audit --no-fund
 
       - name: Node syntax check
         run: |
-          npm run check
+          npm run test:runtime --prefix backend
+          npm test --prefix backend -- --runInBand
           node -c node-bridge/server.js
 
   # =========================================================
@@ -227,18 +228,15 @@ jobs:
         env:
           COSIGN_EXPERIMENTAL: 1
 
-  dependency-review:
+  dependency-review-not-run:
+    name: Dependency review — NOT_RUN (dependency graph disabled)
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      pull-requests: read
     steps:
-      - name: Dependency Review
-        uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4.9.0
-        # Advisory only: some repositories do not have dependency graph / GHAS
-        # enabled, so this should not block regulated-use CI execution.
+      - name: Record unavailable dependency graph
+        run: |
+          printf '%s\\n' 'DEPENDENCY_REVIEW=NOT_RUN' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\\n' 'reason=GitHub dependency graph is disabled for this repository; no dependency-review result is claimed.' >> "$GITHUB_STEP_SUMMARY"
 
   # =========================================================
   # SECURITY SCANNING
@@ -270,7 +268,8 @@ jobs:
       - name: OWASP dependency check
         run: |
           pip install pip-audit
-          pip-audit -r requirements.txt
+          pip-audit -r backend/python/requirements.txt
+          pip-audit -r security/requirements.txt
 
 # =========================================================
 # SECURITY HARDENING HEADERS (enforced in nginx + FastAPI)
