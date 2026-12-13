@@ -74,7 +74,7 @@ defaults:
     shell: bash --noprofile --norc -euo pipefail {0}
 
 env:
-  PYTHONPATH: .:./backend
+  PYTHONPATH: backend/python:.:./backend
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   PIP_NO_CACHE_DIR: "1"
 
@@ -114,7 +114,7 @@ jobs:
 
       - name: Run Python tests
         env:
-          PYTHONPATH: .:./backend
+          PYTHONPATH: backend/python:.:./backend
         run: pytest --cov=apps --cov=backend --cov=src --cov-report=term --strict-markers -x --tb=short
 
       - name: Dependency safety check
@@ -148,7 +148,7 @@ jobs:
         run: |
           npm run test:runtime --prefix backend
           npm test --prefix backend -- --runInBand
-          node -c node-bridge/server.js
+          node -c backend/node/server.js
 
   # =========================================================
   # DOCKER BUILD + MULTI-ARCH + COSIGN SIGNING
