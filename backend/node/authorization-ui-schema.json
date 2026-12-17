@@ -10,6 +10,7 @@
     "actor_type",
     "override",
     "policy_modified",
+    "scar_id",
     "evidence_event_id",
     "evidence_status",
     "network_accessed",
@@ -30,7 +31,8 @@
         "DELEGATED_AUTHORIZED",
         "CONFIRMATION_REQUIRED",
         "OWNER_OVERRIDE",
-        "ACCESS_DENIED"
+        "ACCESS_DENIED",
+        "GATE_AUTHORIZED"
       ]
     },
     "reason": {
@@ -97,6 +99,9 @@
         "type": "string"
       }
     },
+    "scar_id": {
+      "type": "string",
+      "minLength": 1
     "evidence_event_id": {
       "type": "string",
       "pattern": "^evidence-[0-9a-f-]{36}$"
@@ -114,6 +119,41 @@
         "signature_status"
       ],
       "properties": {
+        "algorithm": {
+          "enum": [
+            "none",
+            "ML-DSA-87"
+          ]
+        },
+        "signature_status": {
+          "enum": [
+            "not_implemented",
+            "unavailable",
+            "verified"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "actor_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "gate_auth_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "gate_capability_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "policy_hash": {
+      "type": "string",
+      "minLength": 1
+    },
+    "receipt_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{128}$"
         "action": {
           "const": "unattested"
         },

@@ -85,8 +85,9 @@ describe("backend API", () => {
 
     expect(response.statusCode).toBe(503)
     expect(response.body).toMatchObject({
-      error: "Inference unavailable",
-      code: "INFERENCE_PROVIDER_NOT_CONFIGURED",
+      error: "GateOne authorization is not configured",
+      code: "GATE_AUTHORITY_NOT_CONFIGURED",
+      execution_performed: false,
       network_accessed: false,
     })
   })
@@ -101,14 +102,11 @@ describe("backend API", () => {
     })
 
     expect(response.statusCode).toBe(503)
-    expect(response.body.code).toBe("INFERENCE_PROVIDER_NOT_CONFIGURED")
+    expect(response.body.code).toBe("GATE_AUTHORITY_NOT_CONFIGURED")
 
     const report = await request("GET", "/api/v1/security/report")
-    expect(report.statusCode).toBe(200)
-    expect(report.body).toMatchObject({
-      runtimeMode: "offline",
-      maxTokens: 2048,
-    })
+    expect(report.statusCode).toBe(503)
+    expect(report.body.code).toBe("GATE_AUTHORITY_NOT_CONFIGURED")
   })
 
   test("rejects invalid chat payloads", async () => {
@@ -120,71 +118,23 @@ describe("backend API", () => {
     expect(response.body.error).toBe("Validation failed")
   })
 
-  test("returns the live security report", async () => {
+  test("protects the security report behind GateOne authorization", async () => {
     const response = await request("GET", "/api/v1/security/report")
-
-    expect(response.statusCode).toBe(200)
-    expect(response.body).toMatchObject({
-      localOnly: true,
-      runtimeMode: "offline",
-      maxTokens: 2048,
-    })
-    expect(response.body.signature.algorithm).toBe("HMAC-SHA256")
+    expect(response.statusCode).toBe(503)
+    expect(response.body.code).toBe("GATE_AUTHORITY_NOT_CONFIGURED")
   })
 
-  test("protects memory deletion with a signature gate", async () => {
+  test("protects memory writes and deletes behind GateOne authorization", async () => {
     const createResponse = await request("POST", "/api/v1/memory", {
       content: "owner note",
       kind: "text",
       author: "owner",
     })
+    expect(createResponse.statusCode).toBe(503)
+    expect(createResponse.body.code).toBe("GATE_AUTHORITY_NOT_CONFIGURED")
 
-    expect(createResponse.statusCode).toBe(201)
-    const { id, signature } = createResponse.body.memory
-
-    const denied = await request("DELETE", `/api/v1/memory/${id}`)
-    expect(denied.statusCode).toBe(403)
-    expect(denied.body.error).toMatch(/confirmation/i)
-
-    const signed = await new Promise((resolve, reject) => {
-      const server = app.listen(0, () => {
-        const { port } = server.address()
-        const body = null
-        const req = http.request(
-          {
-            host: "127.0.0.1",
-            port,
-            path: `/api/v1/memory/${id}`,
-            method: "DELETE",
-            headers: {
-              "X-DevAssist-Confirm-Delete": "true",
-              "X-DevAssist-Delete-Signature": signature,
-            },
-          },
-          (res) => {
-            res.resume()
-            res.on("end", () => {
-              server.close(() =>
-                resolve({
-                  statusCode: res.statusCode,
-                }),
-              )
-            })
-          },
-        )
-
-        req.on("error", (error) => {
-          server.close(() => reject(error))
-        })
-
-        if (body) {
-          req.write(body)
-        }
-
-        req.end()
-      })
-    })
-
-    expect(signed.statusCode).toBe(204)
+    const denied = await request("DELETE", "/api/v1/memory/record-1")
+    expect(denied.statusCode).toBe(503)
+    expect(denied.body.code).toBe("GATE_AUTHORITY_NOT_CONFIGURED")
   })
 })
