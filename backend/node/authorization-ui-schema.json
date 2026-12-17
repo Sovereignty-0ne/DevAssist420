@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "DevAssist Authorization Decision",
+  "title": "DevAssist420 Authorization Decision",
   "type": "object",
   "required": [
     "request_id",
@@ -11,6 +11,8 @@
     "override",
     "policy_modified",
     "scar_id",
+    "evidence_event_id",
+    "evidence_status",
     "network_accessed",
     "verdict"
   ],
@@ -100,6 +102,12 @@
     "scar_id": {
       "type": "string",
       "minLength": 1
+    "evidence_event_id": {
+      "type": "string",
+      "pattern": "^evidence-[0-9a-f-]{36}$"
+    },
+    "evidence_status": {
+      "const": "UNSIGNED_LOCAL_JSONL"
     },
     "network_accessed": {
       "const": false
@@ -146,6 +154,21 @@
     "receipt_digest": {
       "type": "string",
       "pattern": "^[0-9a-f]{128}$"
+        "action": {
+          "const": "unattested"
+        },
+        "algorithm": {
+          "const": "none"
+        },
+        "signature_status": {
+          "const": "not_implemented"
+        },
+        "final_output_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false
