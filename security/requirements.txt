@@ -1,2 +1,3 @@
 # Python security layer dependencies.
 # This layer is currently stdlib-only.
+jsonschema==4.26.0
