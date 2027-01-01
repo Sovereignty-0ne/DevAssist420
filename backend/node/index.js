@@ -7,6 +7,8 @@ const winston = require("winston")
 const { LocalStateStore } = require("./state-store")
 const { createShortcutRoute } = require("./local-control-plane")
 const { createInferenceProvider } = require("./inference-provider")
+const { createGateOneReceiptVerifier } = require("./gateone-receipt-verifier")
+const { requireParallelGateAuthorization } = require("./parallel-gate-middleware")
 
 const app = express()
 const HOST = process.env.HOST || "127.0.0.1"
@@ -27,6 +29,21 @@ app.use(cors({ origin: (origin, callback) => callback(null, !origin || allowedOr
 app.use("/api/", rateLimit({ windowMs: rateLimitWindowMs, max: rateLimitMax, standardHeaders: true, legacyHeaders: false, handler: (req, res) => { stateStore.recordUsage({ rateLimited: true }); res.status(429).json({ error: "Rate limit exceeded", retryAfterSeconds: Math.ceil(rateLimitWindowMs / 1000) }) } }))
 app.use(express.json({ limit: "10mb" }))
 app.use(express.urlencoded({ extended: true, limit: "10mb" }))
+
+// GateOne is the sole authorization issuer. This service only verifies its
+// task-bound receipt; missing verifier configuration fails closed.
+app.locals.verifyGateOneReceipt = createGateOneReceiptVerifier()
+const protectedExecutionPaths = ["/api/v1/chat", "/api/chat", "/api/v1/shortcut/route"]
+const protectedPostPaths = [
+  "/api/v1/models/active", "/api/models/active",
+  "/api/v1/runtime/mode", "/api/runtime/mode",
+  "/api/v1/runtime/max-tokens", "/api/runtime/max-tokens",
+  "/api/v1/memory", "/api/memory",
+]
+const protectedDeletePaths = ["/api/v1/memory/:id", "/api/memory/:id"]
+app.use(protectedExecutionPaths, requireParallelGateAuthorization)
+app.post(protectedPostPaths, requireParallelGateAuthorization)
+app.delete(protectedDeletePaths, requireParallelGateAuthorization)
 
 const logger = winston.createLogger({ level: "info", format: winston.format.combine(winston.format.timestamp(), winston.format.errors({ stack: true }), winston.format.json()), defaultMeta: { service: "devassist420-api" }, transports: [new winston.transports.File({ filename: "error.log", level: "error" }), new winston.transports.File({ filename: "combined.log" })] })
 if (process.env.NODE_ENV !== "production") logger.add(new winston.transports.Console({ format: winston.format.simple() }))
